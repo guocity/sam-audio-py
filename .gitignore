@@ -1,0 +1,28 @@
+# Virtual Environments
+venv/
+.venv/
+env/
+.env/
+
+# Audio Files (Inputs and Outputs)
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.ogg
+
+# Python Cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.coverage
+htmlcov/
+
+# OS Files
+.DS_Store
+Thumbs.db
+
+# Model Cache (if any local)
+.cache/

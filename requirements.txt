@@ -1,0 +1,15 @@
+torch>=2.4.0
+torchaudio>=2.4.0
+torchvision
+torchcodec
+timm
+huggingface_hub
+numpy
+scipy
+torchdiffeq
+transformers
+einops
+omegaconf
+requests
+descript-audiotools
+tqdm
