@@ -1,9 +1,11 @@
 # Virtual Environments
 venv/
+venv*/
 .venv/
+.venv*/
 env/
 .env/
-
+lib_fix/
 # Audio Files (Inputs and Outputs)
 *.wav
 *.mp3
@@ -26,3 +28,6 @@ Thumbs.db
 
 # Model Cache (if any local)
 .cache/
+
+old/
+uv.lock

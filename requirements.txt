@@ -1,15 +1,14 @@
-torch>=2.4.0
-torchaudio>=2.4.0
+torch
+torchaudio
 torchvision
-torchcodec
-timm
-huggingface_hub
-numpy
-scipy
-torchdiffeq
+
 transformers
+numpy<2
 einops
-omegaconf
-requests
-descript-audiotools
-tqdm
+torchdiffeq
+dacvae @ git+https://github.com/facebookresearch/dacvae.git
+perception-models @ git+https://github.com/facebookresearch/perception_models@unpin-deps
+sam_audio @ git+https://github.com/facebookresearch/sam-audio.git
+iopath
+fsspec
+huggingface-hub
