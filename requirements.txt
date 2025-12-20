@@ -1,14 +1,22 @@
 torch
 torchaudio
 torchvision
+typing_extensions
+nvidia-ml-py>=12.550.52
 
 transformers
 numpy<2
 einops
 torchdiffeq
+pillow
+setuptools
+decord @ file:///Users/leon/Documents/github/sam-audio-py/lib_fix/decord
+xformers @ file:///Users/leon/Documents/github/sam-audio-py/lib_fix/xformers
 dacvae @ git+https://github.com/facebookresearch/dacvae.git
 perception-models @ git+https://github.com/facebookresearch/perception_models@unpin-deps
 sam_audio @ git+https://github.com/facebookresearch/sam-audio.git
 iopath
 fsspec
 huggingface-hub
+av>=12.2.0
+pynvml
