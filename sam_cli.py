@@ -7,12 +7,11 @@ import torchaudio
 import site
 import math
 import time
-import threading
 import warnings
 
-# --- FIX: Suppress the specific Facebook Research deprecation warning ---
+# --- Suppress specific warnings ---
 warnings.filterwarnings("ignore", message=".*weight_norm.*", category=FutureWarning)
-# ----------------------------------------------------------------------
+warnings.filterwarnings("ignore", category=UserWarning)
 
 def patch_for_mac():
     """Patches perception-models to work on Mac ARM64 without xformers."""
@@ -49,53 +48,27 @@ def patch_for_mac():
             return True
     return False
 
-class StatusMonitor(threading.Thread):
-    """Background thread to display elapsed time and memory usage."""
-    def __init__(self, device):
-        super().__init__()
-        self.device = device
-        self.stop_event = threading.Event()
-        self.start_time = time.time()
-        self.peak_mem = 0.0
-        self.progress_str = ""
-        self.daemon = True
+def print_progress(current, total, start_time, bar_length=30):
+    """Displays a text-based progress bar with ETA."""
+    percent = float(current) * 100 / total
+    arrow = '=' * int(percent / 100 * bar_length - 1) + '>'
+    spaces = ' ' * (bar_length - len(arrow))
+    
+    elapsed = time.time() - start_time
+    if current > 0:
+        eta = (elapsed / current) * (total - current)
+        eta_str = f"{int(eta)}s"
+    else:
+        eta_str = "?"
 
-    def set_progress(self, current, total):
-        self.progress_str = f"Chunk {current}/{total}"
-
-    def run(self):
-        spinner = ['|', '/', '-', '\\']
-        idx = 0
-        while not self.stop_event.is_set():
-            elapsed = time.time() - self.start_time
-            mem_str = "0.00 GB"
-            
-            if self.device.type == "mps":
-                try:
-                    curr = torch.mps.current_allocated_memory() / 1024**3
-                    self.peak_mem = max(self.peak_mem, curr)
-                    mem_str = f"{curr:.2f} GB"
-                except: pass
-            elif self.device.type == "cuda":
-                curr = torch.cuda.memory_allocated() / 1024**3
-                self.peak_mem = max(self.peak_mem, curr)
-                mem_str = f"{curr:.2f} GB"
-
-            status = f"{self.progress_str} | " if self.progress_str else ""
-            sys.stdout.write(f"\r{spinner[idx]} Separating... [{status}Time: {elapsed:.1f}s | Memory: {mem_str}]   ")
-            sys.stdout.flush()
-            idx = (idx + 1) % len(spinner)
-            time.sleep(0.2)
-
-    def stop(self):
-        self.stop_event.set()
-        sys.stdout.write("\r" + " " * 80 + "\r")
-        sys.stdout.flush()
+    sys.stdout.write(f"\rProgress: [{arrow}{spaces}] {int(percent)}% | Chunk {current}/{total} | ETA: {eta_str} ")
+    sys.stdout.flush()
 
 def process_file(model, processor, audio_path, description, device, duration=None):
-    # Constants for Chunking (Required to fix noise on >30s files)
-    CHUNK_SIZE = 30.0  # Seconds
-    OVERLAP_SIZE = 2.0  # Seconds
+    # --- CONFIGURATION ---
+    CHUNK_SIZE = 30.0   # 30 Seconds per chunk
+    OVERLAP_SIZE = 2.0  # 2 Seconds overlap
+    # ---------------------
 
     if not os.path.exists(audio_path):
         print(f"❌ Error: File not found - {audio_path}")
@@ -104,66 +77,69 @@ def process_file(model, processor, audio_path, description, device, duration=Non
     print(f"\n🎵 Processing: {os.path.basename(audio_path)}")
     print(f"💬 Prompt: \"{description}\"")
     
+    # 1. Load Audio
     waveform, sr = torchaudio.load(audio_path)
-    
-    # Mix to mono first
     if waveform.size(0) > 1:
         waveform = waveform.mean(0, keepdim=True)
 
-    # Resample BEFORE trimming to maintain quality
+    # 2. Resample
     target_sr = processor.audio_sampling_rate
     if sr != target_sr:
         print(f"🔄 Resampling {sr}Hz -> {target_sr}Hz...")
         waveform = torchaudio.functional.resample(waveform, sr, target_sr)
         sr = target_sr
     
-    # Trim duration
+    # 3. Trim Duration
     if duration:
         print(f"⏱️  Duration Limit: {duration}s")
         max_frames = int(duration * sr)
         if waveform.size(-1) > max_frames:
             waveform = waveform[:, :max_frames]
 
-    # Calculate Chunks
+    # 4. Setup Chunks
     total_samples = waveform.size(-1)
     chunk_samples = int(CHUNK_SIZE * sr)
     overlap_samples = int(OVERLAP_SIZE * sr)
     stride = chunk_samples - overlap_samples
     num_chunks = math.ceil((total_samples - overlap_samples) / stride) if total_samples > chunk_samples else 1
     
-    # Output Buffers
+    # 5. Output Buffers
     target_full = torch.zeros_like(waveform)
     residual_full = torch.zeros_like(waveform)
     weight_full = torch.zeros_like(waveform)
     fade_window = torch.linspace(0, 1, overlap_samples)
 
-    monitor = StatusMonitor(device)
-    monitor.start()
-    overall_start = time.time()
+    # 6. File Names
+    base_name = os.path.splitext(os.path.basename(audio_path))[0]
+    suffix = f"_{int(duration)}s" if duration else ""
+    out_target = f"{base_name}_target{suffix}.wav"
+    out_residual = f"{base_name}_residual{suffix}.wav"
+
+    print(f"⚡ Starting separation ({num_chunks} chunks)...")
+    start_time = time.time()
     
     try:
         with torch.inference_mode():
             for i in range(num_chunks):
-                monitor.set_progress(i + 1, num_chunks)
-                
+                # A. Extract Chunk
                 start = i * stride
                 end = min(start + chunk_samples, total_samples)
                 chunk = waveform[:, start:end]
                 
-                # Pad if needed
+                # Pad last chunk if needed
                 pad_size = 0
                 if chunk.size(-1) < chunk_samples:
                     pad_size = chunk_samples - chunk.size(-1)
                     chunk = torch.nn.functional.pad(chunk, (0, pad_size))
 
-                # Inference
+                # B. Inference
                 inputs = processor(audios=[chunk], descriptions=[description]).to(device)
                 result = model.separate(inputs, predict_spans=True)
                 
+                # C. Post-Process Chunk
                 t_chunk = result.target[0].cpu()
                 r_chunk = result.residual[0].cpu()
                 
-                # Unpad
                 if pad_size > 0:
                     t_chunk = t_chunk[..., :-pad_size]
                     r_chunk = r_chunk[..., :-pad_size]
@@ -171,7 +147,7 @@ def process_file(model, processor, audio_path, description, device, duration=Non
                 if t_chunk.ndim == 1: t_chunk = t_chunk.unsqueeze(0)
                 if r_chunk.ndim == 1: r_chunk = r_chunk.unsqueeze(0)
 
-                # Cross-Fade
+                # D. Cross-Fade
                 chunk_len = end - start
                 w = torch.ones(chunk_len)
                 
@@ -185,30 +161,34 @@ def process_file(model, processor, audio_path, description, device, duration=Non
                     t_chunk[..., -overlap_samples:] *= (1 - fade_window)
                     r_chunk[..., -overlap_samples:] *= (1 - fade_window)
                 
+                # E. Accumulate
                 target_full[:, start:end] += t_chunk
                 residual_full[:, start:end] += r_chunk
                 weight_full[:, start:end] += w
 
-    finally:
-        monitor.stop()
-        monitor.join()
+                # F. Intermediate Save (Normalize current buffer and save)
+                # We use a temporary view so we don't disrupt the accumulation
+                curr_target = target_full / (weight_full + 1e-8)
+                curr_residual = residual_full / (weight_full + 1e-8)
+                
+                torchaudio.save(out_target, curr_target, sr)
+                torchaudio.save(out_residual, curr_residual, sr)
 
-    # Normalize weights
+                # Update Progress
+                print_progress(i + 1, num_chunks, start_time)
+
+    except KeyboardInterrupt:
+        print("\n⚠️ Interrupted! Saving progress...")
+    
+    # Final Save (Just to be sure)
     target_full /= (weight_full + 1e-8)
     residual_full /= (weight_full + 1e-8)
-
-    total_duration = time.time() - overall_start
-    print(f"✅ Completed in {total_duration:.2f}s (Peak Memory: {monitor.peak_mem:.2f} GB)")
-    
-    # Save Files
-    base_name = os.path.splitext(os.path.basename(audio_path))[0]
-    suffix = f"_{int(duration)}s" if duration else ""
-    out_target = f"{base_name}_target{suffix}.wav"
-    out_residual = f"{base_name}_residual{suffix}.wav"
     
     torchaudio.save(out_target, target_full, sr)
     torchaudio.save(out_residual, residual_full, sr)
     
+    total_time = time.time() - start_time
+    print(f"\n✅ Completed in {total_time:.2f}s")
     print(f"📄 Target:     {os.path.abspath(out_target)}")
     print(f"📄 Background: {os.path.abspath(out_residual)}")
 
@@ -235,8 +215,7 @@ def main():
     device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
     model_id = f"facebook/sam-audio-{args.model}"
     
-    print(f"🚀 Device: {device}")
-    print(f"📦 Loading model: {model_id}...")
+    print(f"🚀 Device: {device} | Model: {model_id}")
     
     model = SAMAudio.from_pretrained(model_id, visual_ranker=None, text_ranker=None).eval().to(device)
     processor = SAMAudioProcessor.from_pretrained(model_id)
